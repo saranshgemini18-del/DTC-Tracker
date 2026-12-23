@@ -42,3 +42,20 @@ Node.js (v16 or higher)
 Delhi OTD Developer API Key
 Installation & Run
 1. Clone or Create the Project
+
+---
+
+## 📱 Native Android App (`android/`)
+
+The project has been upgraded with a standalone native Android application built with **Kotlin**, **Jetpack Compose (Material 3)**, and **OpenStreetMap (`osmdroid`)**:
+
+- **On-Device GTFS-RT Parsing:** `GtfsRealtimeParser.kt` decodes Delhi OTD `VehiclePositions.pb` protobuf feeds directly on-device every 15 seconds.
+- **Ghost Bus Filter & ETA Engine:** `TransitEngine.kt` drops stale pings (`> 180s`), computes live vehicular speed, predicts next-stop ETAs against Delhi's 30 master hubs, and queries Overpass API for nearby bus stops.
+- **Live Radar Map UI:** `RadarScreen.kt` renders custom route chips (`🚌 534`), bus stop markers (`🚏`), live search/filtering, GPS locate-me, and interactive bus/stop detail cards.
+
+### Build the Android APK
+```bash
+cd android
+gradle testDebugUnitTest assembleDebug
+# Output: android/app/build/outputs/apk/debug/app-debug.apk
+```
