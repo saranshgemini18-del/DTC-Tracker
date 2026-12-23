@@ -48,17 +48,13 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -82,7 +78,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.dtc.radar.BuildConfig
 import com.dtc.radar.model.BusInfo
 import com.dtc.radar.model.BusStop
 import com.dtc.radar.model.RouteSummary
@@ -114,7 +109,6 @@ fun RadarScreen(viewModel: RadarViewModel) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
-    var showSettingsDialog by remember { mutableStateOf(false) }
     var mapZoomControl by remember { mutableStateOf<MapView?>(null) }
 
     var hasLocationPermission by remember {
@@ -230,36 +224,8 @@ fun RadarScreen(viewModel: RadarViewModel) {
                 isRefreshing = state.isRefreshing,
                 errorMessage = state.errorMessage,
                 lastSyncTime = state.lastSyncTime,
-                onRefreshClick = { viewModel.refreshNow() },
-                onSettingsClick = { showSettingsDialog = true }
+                onRefreshClick = { viewModel.refreshNow() }
             )
-
-            if (state.errorMessage?.contains("API key", ignoreCase = true) == true) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xEE78350F))
-                        .border(1.dp, AmberWarn, RoundedCornerShape(10.dp))
-                        .clickable { showSettingsDialog = true }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "API key required for live buses • Tap to configure",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "SETUP",
-                        color = AmberWarn,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
 
             SearchBar(
                 query = state.searchQuery,
@@ -380,17 +346,6 @@ fun RadarScreen(viewModel: RadarViewModel) {
             }
         }
     }
-
-    if (showSettingsDialog) {
-        ApiKeySettingsDialog(
-            currentKey = state.apiKey,
-            onDismiss = { showSettingsDialog = false },
-            onSave = { newKey ->
-                viewModel.updateApiKey(newKey)
-                showSettingsDialog = false
-            }
-        )
-    }
 }
 
 @Composable
@@ -403,8 +358,7 @@ private fun TopRadarBar(
     isRefreshing: Boolean,
     errorMessage: String?,
     lastSyncTime: String?,
-    onRefreshClick: () -> Unit,
-    onSettingsClick: () -> Unit
+    onRefreshClick: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulseAlpha by infiniteTransition.animateFloat(
@@ -418,11 +372,11 @@ private fun TopRadarBar(
     )
 
     val statusText = when {
-        isLoading && totalCount == 0 -> "Scanning DTC radar..."
-        errorMessage != null && totalCount == 0 -> "Feed offline • Tap ⚙️"
-        errorMessage != null -> "$totalCount Active (Reconnecting)"
+        isLoading && totalCount == 0 -> "Connecting to DTC Live Radar..."
+        errorMessage != null && totalCount == 0 -> "Reconnecting to live feed..."
+        errorMessage != null -> "$totalCount Buses Live • Updating"
         searchQuery.isNotBlank() -> "$busCount matching \"${searchQuery.trim()}\""
-        else -> "$totalCount DTC Buses Active"
+        else -> "$totalCount DTC Buses Live"
     }
 
     Row(
@@ -431,13 +385,13 @@ private fun TopRadarBar(
             .clip(RoundedCornerShape(14.dp))
             .background(CardBg)
             .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
-            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f)
         ) {
             Box(
@@ -445,56 +399,43 @@ private fun TopRadarBar(
                     .size(10.dp)
                     .alpha(pulseAlpha)
                     .clip(CircleShape)
-                    .background(if (errorMessage != null) BusRed else RadarGreen)
+                    .background(if (errorMessage != null) AmberWarn else RadarGreen)
             )
             Column {
                 Text(
                     text = statusText,
                     color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = buildString {
-                        append("$stopsCount DTC stands")
+                        append("$stopsCount Delhi bus stands")
                         if (lastSyncTime != null) {
-                            append(" • Synced $lastSyncTime")
+                            append(" • Updated $lastSyncTime")
                         }
                     },
                     color = TextMuted,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = onRefreshClick,
-                enabled = !isRefreshing,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh Feed",
-                    tint = if (isRefreshing) AccentBlue else TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(
-                onClick = onSettingsClick,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "API Settings",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+        IconButton(
+            onClick = onRefreshClick,
+            enabled = !isRefreshing,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = "Refresh",
+                tint = if (isRefreshing) AccentBlue else TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -1048,50 +989,6 @@ private fun StopDetailCard(stop: BusStop, onClose: () -> Unit) {
             )
         }
     }
-}
-
-@Composable
-private fun ApiKeySettingsDialog(
-    currentKey: String,
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit
-) {
-    var keyInput by remember(currentKey) { mutableStateOf(currentKey) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF0F172A),
-        titleContentColor = Color.White,
-        textContentColor = TextSecondary,
-        title = { Text("Delhi Transport Stack Key", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "OTD (otd.delhi.gov.in) has moved to Delhi Transport Stack. Register at delhi.transportstack.in and subscribe to \"Delhi Buses: GTFS-RT feed\" to get your free x-api-key.",
-                    fontSize = 13.sp
-                )
-                OutlinedTextField(
-                    value = keyInput,
-                    onValueChange = { keyInput = it },
-                    singleLine = true,
-                    label = { Text("x-api-key") },
-                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp)
-                )
-                TextButton(onClick = { keyInput = BuildConfig.OTD_API_KEY }) {
-                    Text("Reset to Default Key", color = AccentBlue, fontSize = 12.sp)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(keyInput) }) {
-                Text("Save & Sync", color = RadarGreen, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextMuted)
-            }
-        }
-    )
 }
 
 @Composable

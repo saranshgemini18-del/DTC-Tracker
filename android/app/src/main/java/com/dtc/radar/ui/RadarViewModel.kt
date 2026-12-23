@@ -56,27 +56,19 @@ data class RadarUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
-    val lastSyncTime: String? = null,
-    val apiKey: String = BuildConfig.OTD_API_KEY
+    val lastSyncTime: String? = null
 )
 
 class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val prefs =
-        application.getSharedPreferences("dtc_radar_prefs", Context.MODE_PRIVATE)
     private val engine = TransitEngine()
 
-    private val _uiState = MutableStateFlow(
-        RadarUiState(
-            apiKey = prefs.getString("otd_api_key", BuildConfig.OTD_API_KEY)
-                ?.takeIf { it.isNotBlank() } ?: BuildConfig.OTD_API_KEY
-        )
-    )
+    private val _uiState = MutableStateFlow(RadarUiState())
     val uiState: StateFlow<RadarUiState> = _uiState.asStateFlow()
 
     private var pollingJob: Job? = null
     private var currentViewport = MapViewport()
-    private val timeFormatter = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+    private val timeFormatter = SimpleDateFormat("hh:mm a", Locale.getDefault())
 
     init {
         viewModelScope.launch {
@@ -105,8 +97,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun performBusFetch() {
-        val currentKey = _uiState.value.apiKey
-        val result = engine.fetchLiveBuses(currentKey)
+        val result = engine.fetchLiveBuses()
         result.onSuccess { buses ->
             val syncTime = timeFormatter.format(Date())
             val routes = buses
@@ -146,17 +137,10 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 state.copy(
                     isLoading = false,
-                    errorMessage = err.message ?: "Failed to sync Transport Stack feed"
+                    errorMessage = err.message ?: "Live feed temporarily unavailable"
                 )
             }
         }
-    }
-
-    fun updateApiKey(newKey: String) {
-        val cleaned = newKey.trim().ifEmpty { BuildConfig.OTD_API_KEY }
-        prefs.edit().putString("otd_api_key", cleaned).apply()
-        _uiState.update { it.copy(apiKey = cleaned, isLoading = true, errorMessage = null) }
-        refreshNow()
     }
 
     fun onUserLocationUpdated(lat: Double, lng: Double, flyToUser: Boolean = true) {

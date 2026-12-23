@@ -78,30 +78,26 @@ class TransitEngine(
         allStops
     }
 
-    suspend fun fetchLiveBuses(apiKey: String = BuildConfig.OTD_API_KEY): Result<List<BusInfo>> =
+    suspend fun fetchLiveBuses(): Result<List<BusInfo>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val effectiveKey = apiKey.trim().ifEmpty { BuildConfig.OTD_API_KEY }
                 val otdUrl =
                     "https://dts-backend.transportstack.in/api/dataset/otd/get-file?agency=delhi-buses&category=realtime_gtfs&filename=VehiclePositions.pb"
 
                 val request = Request.Builder()
                     .url(otdUrl)
-                    .header("x-api-key", effectiveKey)
+                    .header("x-api-key", BuildConfig.OTD_API_KEY)
                     .header("User-Agent", "DTCRadarAndroid/1.0")
                     .header("Accept-Encoding", "gzip")
                     .build()
 
                 val bytes = client.newCall(request).execute().use { response ->
-                    if (response.code == 401 || response.code == 403) {
-                        error("Invalid API key (${response.code}). Tap Settings to set key from delhi.transportstack.in")
-                    }
                     if (!response.isSuccessful) {
-                        error("Transport Stack HTTP ${response.code}")
+                        error("Live feed unavailable (${response.code})")
                     }
                     val contentType = response.header("Content-Type").orEmpty()
                     if (contentType.contains("text/html", ignoreCase = true)) {
-                        error("Unexpected HTML response from server")
+                        error("Live feed temporarily unavailable")
                     }
                     response.body?.bytes() ?: ByteArray(0)
                 }
