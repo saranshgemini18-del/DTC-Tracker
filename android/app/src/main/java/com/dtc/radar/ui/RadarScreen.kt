@@ -759,18 +759,18 @@ private fun ApiKeySettingsDialog(
         containerColor = Color(0xFF0F172A),
         titleContentColor = Color.White,
         textContentColor = TextSecondary,
-        title = { Text("Delhi OTD API Key", fontWeight = FontWeight.Bold) },
+        title = { Text("Delhi Transport Stack Key", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Enter your Delhi Open Transit Data (otd.delhi.gov.in) GTFS-RT API key.",
+                    text = "OTD (otd.delhi.gov.in) has moved to Delhi Transport Stack. Register at delhi.transportstack.in and subscribe to \"Delhi Buses: GTFS-RT feed\" to get your free x-api-key.",
                     fontSize = 13.sp
                 )
                 OutlinedTextField(
                     value = keyInput,
                     onValueChange = { keyInput = it },
                     singleLine = true,
-                    label = { Text("API Key") },
+                    label = { Text("x-api-key") },
                     textStyle = TextStyle(color = Color.White, fontSize = 13.sp)
                 )
                 TextButton(onClick = { keyInput = BuildConfig.OTD_API_KEY }) {

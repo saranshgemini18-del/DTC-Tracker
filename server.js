@@ -144,7 +144,10 @@ async function fetchLiveBuses() {
       responseType: 'arraybuffer',
       timeout: 25000,
       httpsAgent: httpsAgent,
-      headers: { 'Accept-Encoding': 'gzip, deflate' }
+      headers: {
+        'x-api-key': API_KEY,
+        'Accept-Encoding': 'gzip, deflate'
+      }
     });
 
     const feed = GtfsRealtimeBindings.transit_realtime.FeedMessage.decode(
