@@ -1,5 +1,6 @@
 package com.dtc.radar.data
 
+import android.content.Context
 import com.dtc.radar.BuildConfig
 import com.dtc.radar.model.BusInfo
 import com.dtc.radar.model.BusStop
@@ -9,13 +10,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
-import java.net.URLEncoder
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -23,16 +25,58 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-class TransitEngine {
+class TransitEngine(
+    initialStops: List<BusStop> = DelhiMasterStops.stops
+) {
 
     private data class BusPingHistory(val lat: Double, val lng: Double, val timeSeconds: Long)
 
     private val busHistory = ConcurrentHashMap<String, BusPingHistory>()
 
+    @Volatile
+    private var allStops: List<BusStop> = initialStops
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
+
+    fun getAllStops(): List<BusStop> = allStops
+
+    suspend fun loadBundledStops(context: Context): List<BusStop> = withContext(Dispatchers.IO) {
+        val loaded = runCatching {
+            context.assets.open("delhi_stops.tsv").use { stream ->
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    val list = ArrayList<BusStop>(3600)
+                    reader.forEachLine { line ->
+                        if (line.isBlank()) return@forEachLine
+                        val parts = line.split('\t')
+                        if (parts.size >= 5) {
+                            val lat = parts[3].toDoubleOrNull() ?: return@forEachLine
+                            val lng = parts[4].toDoubleOrNull() ?: return@forEachLine
+                            val isHub = parts.getOrNull(5) == "1"
+                            list.add(
+                                BusStop(
+                                    id = parts[0],
+                                    code = parts[1],
+                                    name = parts[2],
+                                    lat = lat,
+                                    lng = lng,
+                                    isMajorHub = isHub
+                                )
+                            )
+                        }
+                    }
+                    list
+                }
+            }
+        }.getOrNull()
+
+        if (!loaded.isNullOrEmpty()) {
+            allStops = loaded
+        }
+        allStops
+    }
 
     suspend fun fetchLiveBuses(apiKey: String = BuildConfig.OTD_API_KEY): Result<List<BusInfo>> =
         withContext(Dispatchers.IO) {
@@ -50,7 +94,7 @@ class TransitEngine {
 
                 val bytes = client.newCall(request).execute().use { response ->
                     if (response.code == 401 || response.code == 403) {
-                        error("Invalid API key (${response.code}). Set key from delhi.transportstack.in")
+                        error("Invalid API key (${response.code}). Tap Settings to set key from delhi.transportstack.in")
                     }
                     if (!response.isSuccessful) {
                         error("Transport Stack HTTP ${response.code}")
@@ -119,71 +163,13 @@ class TransitEngine {
             }
         }
 
-    suspend fun fetchNearbyStops(userLat: Double, userLng: Double): List<BusStop> =
+    suspend fun computeNearbyStops(userLat: Double, userLng: Double): List<BusStop> =
         withContext(Dispatchers.IO) {
-            val localNearby = DelhiMasterStops.stops.map { stop ->
+            allStops.map { stop ->
                 stop.copy(
                     distanceMeters = getMeters(userLat, userLng, stop.lat, stop.lng).roundToInt()
                 )
-            }
-
-            val merged = mutableMapOf<String, BusStop>()
-            for (stop in localNearby) {
-                merged[stop.name.lowercase()] = stop
-            }
-
-            try {
-                val query =
-                    "[out:json][timeout:4];node[\"highway\"=\"bus_stop\"](around:4000,$userLat,$userLng);out 30;"
-                val encoded = URLEncoder.encode(query, "UTF-8")
-                val osmUrl = "https://overpass-api.de/api/interpreter?data=$encoded"
-
-                val request = Request.Builder()
-                    .url(osmUrl)
-                    .header("User-Agent", "DTCRadarAndroid/1.0")
-                    .build()
-
-                val bodyStr = client.newCall(request).execute().use { res ->
-                    if (!res.isSuccessful) return@use null
-                    res.body?.string()
-                }
-
-                if (bodyStr != null) {
-                    val json = JSONObject(bodyStr)
-                    val elements = json.optJSONArray("elements")
-                    if (elements != null) {
-                        for (i in 0 until elements.length()) {
-                            val el = elements.optJSONObject(i) ?: continue
-                            val lat = el.optDouble("lat", Double.NaN)
-                            val lon = el.optDouble("lon", Double.NaN)
-                            if (lat.isNaN() || lon.isNaN()) continue
-
-                            val tags = el.optJSONObject("tags")
-                            val name = tags?.optString("name")?.takeIf { it.isNotBlank() }
-                                ?: tags?.optString("name:en")?.takeIf { it.isNotBlank() }
-                                ?: tags?.optString("local_ref")?.takeIf { it.isNotBlank() }
-                                ?: "DTC Bus Stop"
-
-                            val dist = getMeters(userLat, userLng, lat, lon).roundToInt()
-                            val key = if (name == "DTC Bus Stop") "osm_${el.optLong("id")}" else name.lowercase()
-                            val existing = merged[key]
-                            if (existing == null || dist < existing.distanceMeters) {
-                                merged[key] = BusStop(
-                                    id = "osm_${el.optLong("id")}",
-                                    name = name,
-                                    lat = lat,
-                                    lng = lon,
-                                    distanceMeters = dist
-                                )
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Keep DelhiMasterStops fallback
-            }
-
-            merged.values.sortedBy { it.distanceMeters }
+            }.sortedBy { it.distanceMeters }
         }
 
     private fun resolveRoute(routeId: String?, tripId: String?): String {
@@ -197,14 +183,28 @@ class TransitEngine {
     }
 
     fun findNextStopWithEta(busLat: Double, busLng: Double, currentSpeedKmh: Int): NextStopEta {
+        val stopsSnapshot = allStops
         var closestName: String? = null
         var minD = Double.POSITIVE_INFINITY
 
-        for (st in DelhiMasterStops.stops) {
+        // Fast bounding-box pass (~3.3 km) across all 3,466+ stops
+        for (st in stopsSnapshot) {
+            if (abs(st.lat - busLat) > 0.03 || abs(st.lng - busLng) > 0.03) continue
             val d = getMeters(busLat, busLng, st.lat, st.lng)
             if (d > 40.0 && d < minD) {
                 minD = d
                 closestName = st.name
+            }
+        }
+
+        // Fallback full scan if bus is outside 3.3 km of any stop
+        if (closestName == null) {
+            for (st in stopsSnapshot) {
+                val d = getMeters(busLat, busLng, st.lat, st.lng)
+                if (d > 40.0 && d < minD) {
+                    minD = d
+                    closestName = st.name
+                }
             }
         }
 

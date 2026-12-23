@@ -9,6 +9,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,15 +34,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBus
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -49,6 +55,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,7 +85,11 @@ import androidx.core.content.ContextCompat
 import com.dtc.radar.BuildConfig
 import com.dtc.radar.model.BusInfo
 import com.dtc.radar.model.BusStop
+import com.dtc.radar.model.RouteSummary
 import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
@@ -88,12 +99,13 @@ import java.io.File
 import kotlin.math.roundToInt
 
 private val BgDark = Color(0xFF0B1120)
-private val CardBg = Color(0xEE0F172A)
+private val CardBg = Color(0xF00F172A)
 private val BorderSubtle = Color(0x26FFFFFF)
 private val AccentBlue = Color(0xFF38BDF8)
 private val PrimaryBlue = Color(0xFF3B82F6)
 private val RadarGreen = Color(0xFF22C55E)
 private val BusRed = Color(0xFFDC2626)
+private val AmberWarn = Color(0xFFF59E0B)
 private val TextMuted = Color(0xFF94A3B8)
 private val TextSecondary = Color(0xFFCBD5E1)
 
@@ -103,6 +115,8 @@ fun RadarScreen(viewModel: RadarViewModel) {
     val context = LocalContext.current
 
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var mapZoomControl by remember { mutableStateOf<MapView?>(null) }
+
     var hasLocationPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(
@@ -149,7 +163,6 @@ fun RadarScreen(viewModel: RadarViewModel) {
         }
     }
 
-    // Live GPS updates while app is open and permission is granted
     DisposableEffect(hasLocationPermission) {
         if (!hasLocationPermission) {
             onDispose { }
@@ -188,27 +201,31 @@ fun RadarScreen(viewModel: RadarViewModel) {
     ) {
         OsmRadarMap(
             buses = state.filteredBuses,
-            stops = state.stops,
+            stops = state.visibleMapStops,
             userLocation = state.userLocation,
             cameraTarget = state.cameraTarget,
+            onMapReady = { mapZoomControl = it },
+            onViewportChanged = { minLat, maxLat, minLng, maxLng, zoom ->
+                viewModel.onMapViewportChanged(minLat, maxLat, minLng, maxLng, zoom)
+            },
             onBusClick = { viewModel.selectBus(it) },
             onStopClick = { viewModel.selectStop(it) }
         )
 
-        // Top HUD: Live Radar Bar + Search Bar + Optional Search Results
+        // Top HUD: Live Radar Bar + Search Bar + Quick Filter Chips + Search Results
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             TopRadarBar(
                 busCount = state.filteredBuses.size,
                 totalCount = state.allBuses.size,
                 searchQuery = state.searchQuery,
-                stopsCount = state.stops.size,
+                stopsCount = state.allStopsSorted.size,
                 isLoading = state.isLoading,
                 isRefreshing = state.isRefreshing,
                 errorMessage = state.errorMessage,
@@ -217,10 +234,47 @@ fun RadarScreen(viewModel: RadarViewModel) {
                 onSettingsClick = { showSettingsDialog = true }
             )
 
+            if (state.errorMessage?.contains("API key", ignoreCase = true) == true) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xEE78350F))
+                        .border(1.dp, AmberWarn, RoundedCornerShape(10.dp))
+                        .clickable { showSettingsDialog = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "API key required for live buses • Tap to configure",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "SETUP",
+                        color = AmberWarn,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
             SearchBar(
                 query = state.searchQuery,
                 onQueryChange = { viewModel.onSearchQueryChanged(it) },
                 onClear = { viewModel.clearSearch() }
+            )
+
+            QuickFilterChipsRow(
+                movingOnly = state.movingOnly,
+                showNearbyStops = state.showNearbyStopsList,
+                selectedRoute = state.selectedRouteFilter,
+                topRoutes = state.topRoutes,
+                onToggleMovingOnly = { viewModel.toggleMovingOnly() },
+                onToggleNearbyStops = { viewModel.toggleNearbyStopsList() },
+                onSelectRoute = { viewModel.toggleRouteFilter(it) }
             )
 
             if (state.searchQuery.isNotBlank() &&
@@ -236,48 +290,80 @@ fun RadarScreen(viewModel: RadarViewModel) {
             }
         }
 
-        // Locate Me FAB
-        FloatingActionButton(
-            onClick = {
-                if (hasLocationPermission) {
-                    val loc = fetchBestLastLocation(context)
-                    if (loc != null) {
-                        viewModel.onUserLocationUpdated(loc.first, loc.second, flyToUser = true)
-                    } else {
-                        viewModel.onUserLocationUpdated(28.6139, 77.2090, flyToUser = true)
-                    }
-                } else {
-                    permissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )
-                    )
-                }
-            },
-            containerColor = PrimaryBlue,
-            contentColor = Color.White,
-            shape = CircleShape,
+        // Right-side Map Controls: Zoom In, Zoom Out, Locate Me
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 132.dp)
-                .size(50.dp)
+                .padding(end = 14.dp, bottom = 144.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Default.MyLocation, contentDescription = "Locate Me")
+            SmallFloatingActionButton(
+                onClick = { mapZoomControl?.controller?.zoomIn() },
+                containerColor = CardBg,
+                contentColor = Color.White,
+                shape = CircleShape
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Zoom In", modifier = Modifier.size(20.dp))
+            }
+            SmallFloatingActionButton(
+                onClick = { mapZoomControl?.controller?.zoomOut() },
+                containerColor = CardBg,
+                contentColor = Color.White,
+                shape = CircleShape
+            ) {
+                Icon(Icons.Default.Remove, contentDescription = "Zoom Out", modifier = Modifier.size(20.dp))
+            }
+            FloatingActionButton(
+                onClick = {
+                    if (hasLocationPermission) {
+                        val loc = fetchBestLastLocation(context)
+                        if (loc != null) {
+                            viewModel.onUserLocationUpdated(loc.first, loc.second, flyToUser = true)
+                        } else {
+                            viewModel.onUserLocationUpdated(28.6139, 77.2090, flyToUser = true)
+                        }
+                    } else {
+                        permissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    }
+                },
+                containerColor = PrimaryBlue,
+                contentColor = Color.White,
+                shape = CircleShape,
+                modifier = Modifier.size(50.dp)
+            ) {
+                Icon(Icons.Default.MyLocation, contentDescription = "Locate Me")
+            }
         }
 
-        // Bottom Card: Selected Bus / Selected Stop / Nearest Bus Stop
-        Box(
+        // Bottom Area: Nearby Stops Drawer / Bus Detail / Stop Detail / Nearest Stop Card
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 14.dp)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            AnimatedVisibility(visible = state.showNearbyStopsList) {
+                NearbyStopsSheet(
+                    stops = state.allStopsSorted.take(20),
+                    onStopClick = { viewModel.selectStop(it, flyTo = true) },
+                    onClose = { viewModel.toggleNearbyStopsList() }
+                )
+            }
+
             when {
                 state.selectedBus != null -> BusDetailCard(
                     bus = state.selectedBus!!,
+                    isFollowing = state.isFollowingBus,
+                    onToggleFollow = { viewModel.toggleFollowBus() },
                     onCenter = { viewModel.selectBus(state.selectedBus, flyTo = true) },
                     onClose = { viewModel.dismissSelection() }
                 )
@@ -287,7 +373,9 @@ fun RadarScreen(viewModel: RadarViewModel) {
                 )
                 else -> NearestStopCard(
                     nearestStop = state.nearestStop,
-                    lastSyncTime = state.lastSyncTime
+                    totalStops = state.allStopsSorted.size,
+                    showNearbyList = state.showNearbyStopsList,
+                    onToggleNearbyList = { viewModel.toggleNearbyStopsList() }
                 )
             }
         }
@@ -331,7 +419,7 @@ private fun TopRadarBar(
 
     val statusText = when {
         isLoading && totalCount == 0 -> "Scanning DTC radar..."
-        errorMessage != null && totalCount == 0 -> "Offline ($errorMessage)"
+        errorMessage != null && totalCount == 0 -> "Feed offline • Tap ⚙️"
         errorMessage != null -> "$totalCount Active (Reconnecting)"
         searchQuery.isNotBlank() -> "$busCount matching \"${searchQuery.trim()}\""
         else -> "$totalCount DTC Buses Active"
@@ -368,21 +456,18 @@ private fun TopRadarBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (lastSyncTime != null || stopsCount > 0) {
-                    Text(
-                        text = buildString {
-                            if (stopsCount > 0) append("$stopsCount stops")
-                            if (lastSyncTime != null) {
-                                if (isNotEmpty()) append(" • ")
-                                append("Synced $lastSyncTime")
-                            }
-                        },
-                        color = TextMuted,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = buildString {
+                        append("$stopsCount DTC stands")
+                        if (lastSyncTime != null) {
+                            append(" • Synced $lastSyncTime")
+                        }
+                    },
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -415,6 +500,79 @@ private fun TopRadarBar(
 }
 
 @Composable
+private fun QuickFilterChipsRow(
+    movingOnly: Boolean,
+    showNearbyStops: Boolean,
+    selectedRoute: String?,
+    topRoutes: List<RouteSummary>,
+    onToggleMovingOnly: () -> Unit,
+    onToggleNearbyStops: () -> Unit,
+    onSelectRoute: (String?) -> Unit
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp)
+    ) {
+        item {
+            FilterPill(
+                label = "🚏 Nearby Stands",
+                selected = showNearbyStops,
+                onClick = onToggleNearbyStops
+            )
+        }
+        item {
+            FilterPill(
+                label = "⚡ Moving",
+                selected = movingOnly,
+                onClick = onToggleMovingOnly
+            )
+        }
+        if (selectedRoute != null) {
+            item {
+                FilterPill(
+                    label = "✕ Route $selectedRoute",
+                    selected = true,
+                    accentColor = BusRed,
+                    onClick = { onSelectRoute(null) }
+                )
+            }
+        }
+        items(topRoutes, key = { it.route }) { summary ->
+            val isSelected = selectedRoute == summary.route
+            FilterPill(
+                label = "🚌 ${summary.route} (${summary.busCount})",
+                selected = isSelected,
+                accentColor = BusRed,
+                onClick = { onSelectRoute(summary.route) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilterPill(
+    label: String,
+    selected: Boolean,
+    accentColor: Color = PrimaryBlue,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) accentColor else CardBg
+    val border = if (selected) Color.White.copy(alpha = 0.4f) else BorderSubtle
+    Text(
+        text = label,
+        color = Color.White,
+        fontSize = 11.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
 private fun SearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
@@ -439,7 +597,7 @@ private fun SearchBar(
         Box(modifier = Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Search Route (e.g. 534) or Stop...",
+                    text = "Search any Route (534) or DTC Bus Stand...",
                     color = TextMuted,
                     fontSize = 14.sp
                 )
@@ -500,19 +658,28 @@ private fun SearchResultsPanel(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "🚏 ${stop.name}",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (stop.code.isNotBlank()) {
+                            Text(
+                                text = "Code: ${stop.code}",
+                                color = TextMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
                     Text(
-                        text = "🚏 ${stop.name}",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "${stop.distanceMeters}m",
-                        color = TextMuted,
-                        fontSize = 11.sp
+                        text = formatDistance(stop.distanceMeters),
+                        color = AccentBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
                 HorizontalDivider(color = BorderSubtle)
@@ -557,7 +724,93 @@ private fun SearchResultsPanel(
 }
 
 @Composable
-private fun NearestStopCard(nearestStop: BusStop?, lastSyncTime: String?) {
+private fun NearbyStopsSheet(
+    stops: List<BusStop>,
+    onStopClick: (BusStop) -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = CardBg,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 260.dp)
+            .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "CLOSEST DTC BUS STANDS (${stops.size})",
+                    color = AccentBlue,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(22.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+            HorizontalDivider(color = BorderSubtle)
+            LazyColumn {
+                items(stops, key = { it.id }) { stop ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onStopClick(stop) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stop.name,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (stop.code.isNotBlank()) {
+                                Text(
+                                    text = "Stop Code: ${stop.code}",
+                                    color = TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = formatDistance(stop.distanceMeters),
+                                color = AccentBlue,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "~${(stop.distanceMeters / 80.0).roundToInt().coerceAtLeast(1)} min walk",
+                                color = RadarGreen,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = BorderSubtle)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NearestStopCard(
+    nearestStop: BusStop?,
+    totalStops: Int,
+    showNearbyList: Boolean,
+    onToggleNearbyList: () -> Unit
+) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = CardBg,
@@ -572,24 +825,40 @@ private fun NearestStopCard(nearestStop: BusStop?, lastSyncTime: String?) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "NEAREST BUS STOP",
+                    text = "NEAREST DTC BUS STAND",
                     color = TextMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
-                val walkText = nearestStop?.let {
-                    "~${(it.distanceMeters / 80.0).roundToInt().coerceAtLeast(1)} min walk"
-                } ?: "--"
-                Text(
-                    text = walkText,
-                    color = RadarGreen,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val walkText = nearestStop?.let {
+                        "~${(it.distanceMeters / 80.0).roundToInt().coerceAtLeast(1)} min walk"
+                    } ?: "--"
+                    Text(
+                        text = walkText,
+                        color = RadarGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (showNearbyList) "Hide" else "All Nearby",
+                        color = AccentBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x2638BDF8))
+                            .clickable(onClick = onToggleNearbyList)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = nearestStop?.name ?: "Locating you...",
+                text = nearestStop?.name ?: "Loading $totalStops DTC stands...",
                 color = AccentBlue,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
@@ -598,12 +867,9 @@ private fun NearestStopCard(nearestStop: BusStop?, lastSyncTime: String?) {
             )
             Spacer(modifier = Modifier.height(2.dp))
             val distText = nearestStop?.let {
-                if (it.distanceMeters >= 1000) {
-                    "Distance: ${"%.1f".format(it.distanceMeters / 1000.0)} km away"
-                } else {
-                    "Distance: ${it.distanceMeters} meters away"
-                }
-            } ?: "Tap locate button to find nearest bus stop"
+                val codeSuffix = if (it.code.isNotBlank()) " • Code: ${it.code}" else ""
+                "Distance: ${formatDistance(it.distanceMeters)} away$codeSuffix"
+            } ?: "Tap locate button to find nearest bus stand"
             Text(
                 text = distText,
                 color = TextSecondary,
@@ -616,9 +882,17 @@ private fun NearestStopCard(nearestStop: BusStop?, lastSyncTime: String?) {
 @Composable
 private fun BusDetailCard(
     bus: BusInfo,
+    isFollowing: Boolean,
+    onToggleFollow: () -> Unit,
     onCenter: () -> Unit,
     onClose: () -> Unit
 ) {
+    val speedColor = when {
+        bus.speedKmh >= 15 -> RadarGreen
+        bus.speedKmh > 0 -> AmberWarn
+        else -> TextMuted
+    }
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = CardBg,
@@ -648,20 +922,48 @@ private fun BusDetailCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onCenter) {
-                        Text("Center", color = AccentBlue, fontSize = 12.sp)
+                    Text(
+                        text = if (isFollowing) "Following" else "Follow",
+                        color = if (isFollowing) Color.White else AccentBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isFollowing) PrimaryBlue else Color(0x2638BDF8))
+                            .clickable(onClick = onToggleFollow)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(onClick = onCenter, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Default.GpsFixed, contentDescription = "Center", tint = AccentBlue, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextMuted)
+                    IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
-            Text(
-                text = "Bus ID: ${bus.id}  •  Live Speed: ${bus.speedKmh} km/h  •  Ping ${bus.ageSeconds}s ago",
-                color = TextSecondary,
-                fontSize = 12.sp
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Bus ID: ${bus.id}",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "${bus.speedKmh} km/h",
+                    color = speedColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "• Ping ${bus.ageSeconds}s ago",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
             Column(
@@ -672,7 +974,7 @@ private fun BusDetailCard(
                     .padding(10.dp)
             ) {
                 Text(
-                    text = "NEXT STOP",
+                    text = "NEXT DTC BUS STAND",
                     color = TextMuted,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -689,7 +991,7 @@ private fun BusDetailCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "⏱️ in ${bus.etaMins} mins (${bus.distanceToNextMeters}m)",
+                        text = "⏱️ in ${bus.etaMins} mins (${formatDistance(bus.distanceToNextMeters)})",
                         color = RadarGreen,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -722,8 +1024,8 @@ private fun StopDetailCard(stop: BusStop, onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "🚏 BUS STOP",
-                    color = Color(0xFFF59E0B),
+                    text = if (stop.isMajorHub) "🚏 MAJOR DTC TERMINAL" else "🚏 DTC BUS STAND",
+                    color = AmberWarn,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -738,8 +1040,9 @@ private fun StopDetailCard(stop: BusStop, onClose: () -> Unit) {
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(2.dp))
+            val codePart = if (stop.code.isNotBlank()) "Code: ${stop.code}  •  " else ""
             Text(
-                text = "Distance: ${stop.distanceMeters}m (~${(stop.distanceMeters / 80.0).roundToInt().coerceAtLeast(1)} min walk)",
+                text = "${codePart}${formatDistance(stop.distanceMeters)} (~${(stop.distanceMeters / 80.0).roundToInt().coerceAtLeast(1)} min walk)",
                 color = TextSecondary,
                 fontSize = 13.sp
             )
@@ -797,12 +1100,15 @@ private fun OsmRadarMap(
     stops: List<BusStop>,
     userLocation: Pair<Double, Double>?,
     cameraTarget: MapCameraTarget?,
+    onMapReady: (MapView) -> Unit,
+    onViewportChanged: (Double, Double, Double, Double, Double) -> Unit,
     onBusClick: (BusInfo) -> Unit,
     onStopClick: (BusStop) -> Unit
 ) {
     val context = LocalContext.current
     val currentOnBusClick by rememberUpdatedState(onBusClick)
     val currentOnStopClick by rememberUpdatedState(onStopClick)
+    val currentOnViewportChanged by rememberUpdatedState(onViewportChanged)
 
     val stopsOverlay = remember { FolderOverlay() }
     val userOverlay = remember { FolderOverlay() }
@@ -812,12 +1118,43 @@ private fun OsmRadarMap(
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
+            setBuiltInZoomControls(false)
             controller.setZoom(13.0)
             controller.setCenter(GeoPoint(28.6139, 77.2090))
             overlays.add(stopsOverlay)
             overlays.add(userOverlay)
             overlays.add(busesOverlay)
+
+            addMapListener(object : MapListener {
+                override fun onScroll(event: ScrollEvent?): Boolean {
+                    val box = boundingBox
+                    currentOnViewportChanged(
+                        box.latSouth,
+                        box.latNorth,
+                        box.lonWest,
+                        box.lonEast,
+                        zoomLevelDouble
+                    )
+                    return false
+                }
+
+                override fun onZoom(event: ZoomEvent?): Boolean {
+                    val box = boundingBox
+                    currentOnViewportChanged(
+                        box.latSouth,
+                        box.latNorth,
+                        box.lonWest,
+                        box.lonEast,
+                        zoomLevelDouble
+                    )
+                    return false
+                }
+            })
         }
+    }
+
+    LaunchedEffect(mapView) {
+        onMapReady(mapView)
     }
 
     DisposableEffect(Unit) {
@@ -830,7 +1167,7 @@ private fun OsmRadarMap(
 
     LaunchedEffect(cameraTarget?.nonce) {
         cameraTarget?.let { target ->
-            mapView.controller.animateTo(GeoPoint(target.lat, target.lng), target.zoom, 900L)
+            mapView.controller.animateTo(GeoPoint(target.lat, target.lng), target.zoom, 850L)
         }
     }
 
@@ -889,6 +1226,14 @@ private fun OsmRadarMap(
         factory = { mapView },
         modifier = Modifier.fillMaxSize()
     )
+}
+
+private fun formatDistance(meters: Int): String {
+    return if (meters >= 1000) {
+        "${"%.1f".format(meters / 1000.0)} km"
+    } else {
+        "${meters}m"
+    }
 }
 
 @SuppressLint("MissingPermission")
